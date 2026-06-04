@@ -1,10 +1,10 @@
 use bevy::{
     asset::RenderAssetUsages,
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
+    core_pipeline::Skybox,
     prelude::*,
-    render::{
-        render_asset::RenderAsset,
-        render_resource::{Extent3d, TextureFormat},
+    render::render_resource::{
+        Extent3d, TextureFormat, TextureViewDescriptor, TextureViewDimension,
     },
 };
 use bevy_obj::ObjPlugin;
@@ -13,9 +13,8 @@ fn main() {
     App::new()
         .add_plugins((DefaultPlugins, ObjPlugin))
         .add_plugins(CameraPlugin)
-        .add_plugins(FreeCameraPlugin)
         .add_systems(Startup, setup_world)
-        .add_systems(Update, spin_sphere)
+        .add_systems(Update, (spin_sphere, reinterpret_cubemap_image))
         .run();
 }
 
@@ -26,7 +25,15 @@ struct Planet;
 #[require(Camera3d, FreeCamera)]
 struct MainCamera;
 
-fn setup_camera(mut commands: Commands) {
+#[derive(Resource)]
+struct Cubemap {
+    is_loaded: bool,
+    image_handle: Handle<Image>,
+}
+
+fn setup_camera(asset_server: Res<AssetServer>, mut commands: Commands) {
+    let cubemap = asset_server.load("cubemap.png");
+
     commands.spawn((
         MainCamera,
         Transform::from_xyz(0.0, 5.0, 0.0).looking_at(Vec3::ZERO, Vec3::Y),
@@ -37,13 +44,24 @@ fn setup_camera(mut commands: Commands) {
             shadow_depth_bias: 0.2,
             ..default()
         },
+        Skybox {
+            image: cubemap.clone(),
+            brightness: 1000.0,
+            ..default()
+        },
     ));
+
+    commands.insert_resource(Cubemap {
+        is_loaded: false,
+        image_handle: cubemap,
+    });
 }
 
 pub struct CameraPlugin;
 impl Plugin for CameraPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup_camera);
+        app.add_systems(Startup, setup_camera)
+            .add_plugins(FreeCameraPlugin);
     }
 }
 
@@ -58,15 +76,6 @@ fn setup_world(
         base_color_texture: Some(images.add(uv_debug_texture())),
         ..default()
     });
-    // let mesh_handle = asset_server.load("street.obj");
-
-    // commands.spawn((
-    //     Planet,
-    //     Mesh3d(mesh_handle),
-    //     MeshMaterial3d(materials.add(Color::WHITE)),
-    //     Transform::default(),
-    // ));
-
     let sphere = meshes.add(Sphere::default().mesh().ico(5).unwrap());
 
     commands.spawn((
@@ -107,8 +116,36 @@ fn uv_debug_texture() -> Image {
     )
 }
 
-fn spin_sphere(mut query: Query<&mut Transform, With<Planet>>) {
+fn spin_sphere(mut query: Query<&mut Transform, With<Planet>>, time: Res<Time>) {
     for mut transform in &mut query {
-        transform.rotate_z(0.05);
+        transform.rotate_z(time.delta_secs() * 0.05);
+    }
+}
+
+fn reinterpret_cubemap_image(
+    asset_server: Res<AssetServer>,
+    mut images: ResMut<Assets<Image>>,
+    mut cubemap: ResMut<Cubemap>,
+    mut skyboxes: Query<&mut Skybox>,
+) {
+    if !cubemap.is_loaded && asset_server.load_state(&cubemap.image_handle).is_loaded() {
+        let image = images.get_mut(&cubemap.image_handle).unwrap();
+
+        if image.texture_descriptor.array_layer_count() == 1 {
+            image
+                .reinterpret_stacked_2d_as_array(image.height() / image.width())
+                .expect("Asset should be 2D texture, with height divisible by width");
+
+            image.texture_view_descriptor = Some(TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::Cube),
+                ..default()
+            });
+        }
+
+        for mut skybox in &mut skyboxes {
+            skybox.image = cubemap.image_handle.clone();
+        }
+
+        cubemap.is_loaded = true;
     }
 }
